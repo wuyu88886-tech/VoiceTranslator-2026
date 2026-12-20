@@ -1,0 +1,50 @@
+name: Build iOS VoiceTranslator (XcodeGen)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project from project.yml
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app & keyboard extension
+        run: |
+          xcodebuild \
+            -project VoiceTranslator.xcodeproj \
+            -scheme VoiceTranslator \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned .ipa for Sideloadly / AltServer
+        run: |
+          mkdir -p ipa_out/Payload
+          cp -r build/Build/Products/Release-iphoneos/VoiceTranslator.app ipa_out/Payload/
+          cd ipa_out
+          zip -r ../VoiceTranslator-unsigned.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceTranslator-iOS-IPA
+          path: VoiceTranslator-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
