@@ -1,56 +1,53 @@
 import Foundation
 
-struct TranslationContextTurn: Codable {
-    let role: String
-    let source_text: String
-    let target_text: String
-}
-
-struct TranslationRequest: Codable {
-    let source_text: String
-    let source_language: String
-    let target_language: String
-    let region: String
-    let scene: String
-    let context: [TranslationContextTurn]
-}
-
-struct CandidateTranslation: Codable {
-    let label: String
-    let text: String
-    let prosody_text: String
-    let note: String
-}
-
-struct TranslationResponse: Codable {
-    let success: Bool
-    let translated_text: String?
-    let prosody_text: String?
-    let candidates: [CandidateTranslation]?
-    let error: String?
-}
-
 final class TranslationService {
-    private let baseURL: URL
-    private let session: URLSession
-
-    init(baseURL: URL, timeout: TimeInterval = 15) {
-        self.baseURL = baseURL
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = timeout
-        self.session = URLSession(configuration: config)
-    }
-
-    func translate(request payload: TranslationRequest) async throws -> TranslationResponse {
-        var req = URLRequest(url: baseURL.appendingPathComponent("/api/translate"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(payload)
-
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-        return try JSONDecoder().decode(TranslationResponse.self, from: data)
+    static let shared = TranslationService()
+    
+    // 替换成你的翻译接口地址
+    private let apiURL = URL(string: "https://your-api.com/translate")!
+    // 替换成你的接口密钥
+    private let apiKey = "YOUR_API_KEY"
+    
+    private init() {}
+    
+    func translate(
+        text: String,
+        from sourceLang: String = "zh-CN",
+        to targetLang: String,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        var request = URLRequest(url: apiURL)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        
+        let body: [String: Any] = [
+            "source_text": text,
+            "source_language": sourceLang,
+            "target_language": targetLang,
+            "prefer_spoken": true
+        ]
+        
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            if let error = error {
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let translated = json["translated_text"] as? String else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "Translation", code: -1, userInfo: nil)))
+                }
+                return
+            }
+            
+            DispatchQueue.main.async {
+                completion(.success(translated))
+            }
+        }.resume()
     }
 }
