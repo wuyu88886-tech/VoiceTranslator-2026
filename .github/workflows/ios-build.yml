@@ -21,8 +21,45 @@ jobs:
       - name: Generate Xcode project from project.yml
         run: xcodegen generate
 
+      - name: Verify source Info.plist & entitlements after XcodeGen
+        run: |
+          set -euo pipefail
+          plutil -lint App/Info.plist
+          plutil -lint KeyboardExtension/Info.plist
+          plutil -lint App/VoiceTranslator.entitlements
+          plutil -lint KeyboardExtension/KeyboardExtension.entitlements
+          python3 - <<'PY'
+          import plistlib, sys
+
+          with open("KeyboardExtension/Info.plist", "rb") as f:
+              kb = plistlib.load(f)
+          ext = kb.get("NSExtension")
+          if not isinstance(ext, dict):
+              sys.exit("ERROR: KeyboardExtension/Info.plist missing NSExtension dict after xcodegen!")
+          if ext.get("NSExtensionPointIdentifier") != "com.apple.keyboard-service":
+              sys.exit(f"ERROR: Invalid NSExtensionPointIdentifier: {ext.get('NSExtensionPointIdentifier')}")
+          if not ext.get("NSExtensionPrincipalClass"):
+              sys.exit("ERROR: Missing NSExtensionPrincipalClass in KeyboardExtension/Info.plist")
+
+          with open("App/Info.plist", "rb") as f:
+              app = plistlib.load(f)
+          for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "CFBundleURLTypes"):
+              if not app.get(key):
+                  sys.exit(f"ERROR: App/Info.plist missing required key: {key}")
+
+          for ent_path in ("App/VoiceTranslator.entitlements", "KeyboardExtension/KeyboardExtension.entitlements"):
+              with open(ent_path, "rb") as f:
+                  ent = plistlib.load(f)
+              groups = ent.get("com.apple.security.application-groups") or []
+              if "group.com.voxkey.voicetranslator" not in groups:
+                  sys.exit(f"ERROR: {ent_path} missing App Group group.com.voxkey.voicetranslator")
+
+          print("OK: Source plists and entitlements preserved after xcodegen generate.")
+          PY
+
       - name: Build unsigned iOS app & keyboard extension
         run: |
+          set -euo pipefail
           xcodebuild \
             -project VoiceTranslator.xcodeproj \
             -scheme VoiceTranslator \
@@ -34,12 +71,122 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
+      - name: Inspect built app bundle and binaries
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/VoiceTranslator.app"
+          EXT_PATH="$APP_PATH/PlugIns/KeyboardExtension.appex"
+          echo "=== App bundle contents ==="
+          find "$APP_PATH" -maxdepth 4 -ls
+          echo "=== Binary sizes & architectures ==="
+          ls -lh "$APP_PATH/VoiceTranslator" "$EXT_PATH/KeyboardExtension"
+          file "$APP_PATH/VoiceTranslator" "$EXT_PATH/KeyboardExtension"
+          lipo -info "$APP_PATH/VoiceTranslator" "$EXT_PATH/KeyboardExtension"
+          du -sh "$APP_PATH" "$EXT_PATH"
+
       - name: Package unsigned .ipa for Sideloadly / AltServer
         run: |
+          set -euo pipefail
+          rm -rf ipa_out VoiceTranslator-unsigned.ipa
           mkdir -p ipa_out/Payload
-          cp -r build/Build/Products/Release-iphoneos/VoiceTranslator.app ipa_out/Payload/
-          cd ipa_out
-          zip -r ../VoiceTranslator-unsigned.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceTranslator.app ipa_out/Payload/
+          (cd ipa_out && zip -qry ../VoiceTranslator-unsigned.ipa Payload)
+          ls -lh VoiceTranslator-unsigned.ipa
+
+      - name: Validate IPA structure, binaries & NSExtension
+        run: |
+          set -euo pipefail
+          rm -rf verify_ipa
+          mkdir -p verify_ipa
+          unzip -q VoiceTranslator-unsigned.ipa -d verify_ipa
+
+          echo "=== IPA archive listing ==="
+          unzip -l VoiceTranslator-unsigned.ipa
+
+          IPA_BYTES=$(stat -f%z VoiceTranslator-unsigned.ipa)
+          echo "IPA size: $IPA_BYTES bytes"
+          if [ "$IPA_BYTES" -lt 20480 ]; then
+            echo "ERROR: IPA file is unexpectedly tiny ($IPA_BYTES bytes)!"
+            exit 1
+          fi
+
+          APP_DIR="verify_ipa/Payload/VoiceTranslator.app"
+          EXT_DIR="$APP_DIR/PlugIns/KeyboardExtension.appex"
+          APP_BIN="$APP_DIR/VoiceTranslator"
+          EXT_BIN="$EXT_DIR/KeyboardExtension"
+          APP_PLIST="$APP_DIR/Info.plist"
+          EXT_PLIST="$EXT_DIR/Info.plist"
+          PRIVACY_FILE="$APP_DIR/PrivacyInfo.xcprivacy"
+
+          for required in "$APP_DIR" "$EXT_DIR" "$APP_BIN" "$EXT_BIN" "$APP_PLIST" "$EXT_PLIST" "$PRIVACY_FILE"; do
+            if [ ! -e "$required" ]; then
+              echo "ERROR: Missing required IPA entry: $required"
+              exit 1
+            fi
+          done
+
+          plutil -lint "$APP_PLIST"
+          plutil -lint "$EXT_PLIST"
+          plutil -lint "$PRIVACY_FILE"
+
+          file "$APP_BIN" | grep -q "arm64" || { echo "ERROR: Main app binary is not arm64"; exit 1; }
+          file "$EXT_BIN" | grep -q "arm64" || { echo "ERROR: KeyboardExtension binary is not arm64"; exit 1; }
+
+          python3 - <<'PY'
+          import os, plistlib, sys
+
+          def load_plist(path):
+              with open(path, "rb") as f:
+                  return plistlib.load(f)
+
+          app = load_plist("verify_ipa/Payload/VoiceTranslator.app/Info.plist")
+          ext = load_plist("verify_ipa/Payload/VoiceTranslator.app/PlugIns/KeyboardExtension.appex/Info.plist")
+
+          for label, data in (("App", app), ("KeyboardExtension", ext)):
+              for k, v in data.items():
+                  if isinstance(v, str) and "$(" in v:
+                      sys.exit(f"ERROR: Unresolved build variable in {label} Info.plist {k}={v}")
+
+          app_id = app.get("CFBundleIdentifier", "")
+          ext_id = ext.get("CFBundleIdentifier", "")
+          if not app_id or not ext_id.startswith(app_id + "."):
+              sys.exit(f"ERROR: Bundle ID mismatch: app={app_id}, ext={ext_id}")
+
+          if app.get("CFBundlePackageType") != "APPL":
+              sys.exit(f"ERROR: Main app CFBundlePackageType={app.get('CFBundlePackageType')}")
+          if ext.get("CFBundlePackageType") != "XPC!":
+              sys.exit(f"ERROR: Extension CFBundlePackageType={ext.get('CFBundlePackageType')}")
+
+          for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "CFBundleURLTypes"):
+              if not app.get(key):
+                  sys.exit(f"ERROR: Main app Info.plist missing {key}")
+
+          ns_ext = ext.get("NSExtension")
+          if not isinstance(ns_ext, dict):
+              sys.exit("ERROR: KeyboardExtension.appex/Info.plist missing NSExtension dictionary!")
+          if ns_ext.get("NSExtensionPointIdentifier") != "com.apple.keyboard-service":
+              sys.exit(f"ERROR: Invalid NSExtensionPointIdentifier: {ns_ext.get('NSExtensionPointIdentifier')}")
+          principal = ns_ext.get("NSExtensionPrincipalClass", "")
+          if not principal or "$(" in principal or not principal.endswith(".KeyboardViewController"):
+              sys.exit(f"ERROR: Invalid NSExtensionPrincipalClass: {principal}")
+          attrs = ns_ext.get("NSExtensionAttributes") or {}
+          if attrs.get("RequestsOpenAccess") is not True:
+              sys.exit("ERROR: NSExtensionAttributes.RequestsOpenAccess must be true")
+
+          app_size = os.path.getsize("verify_ipa/Payload/VoiceTranslator.app/VoiceTranslator")
+          ext_size = os.path.getsize("verify_ipa/Payload/VoiceTranslator.app/PlugIns/KeyboardExtension.appex/KeyboardExtension")
+          print(f"OK: App Bundle ID = {app_id} (binary {app_size} bytes)")
+          print(f"OK: Ext Bundle ID = {ext_id} (binary {ext_size} bytes)")
+          print(f"OK: NSExtensionPointIdentifier = {ns_ext['NSExtensionPointIdentifier']}")
+          print(f"OK: NSExtensionPrincipalClass = {principal}")
+          print(f"OK: RequestsOpenAccess = {attrs['RequestsOpenAccess']}")
+          PY
+
+          echo "=== Resolved KeyboardExtension.appex/Info.plist ==="
+          plutil -p "$EXT_PLIST"
+          echo "=== Resolved VoiceTranslator.app/Info.plist ==="
+          plutil -p "$APP_PLIST"
+          echo "=== IPA validation passed ==="
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
