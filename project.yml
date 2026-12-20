@@ -23,14 +23,14 @@ targets:
           - "**/*.plist"
           - "**/*.entitlements"
       - path: Shared
-    info:
-      path: App/Info.plist
-    entitlements:
-      path: App/VoiceTranslator.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voxkey.voicetranslator
         PRODUCT_NAME: VoiceTranslator
+        PRODUCT_MODULE_NAME: VoiceTranslator
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: App/VoiceTranslator.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
     dependencies:
@@ -47,14 +47,14 @@ targets:
           - "**/*.plist"
           - "**/*.entitlements"
       - path: Shared
-    info:
-      path: KeyboardExtension/Info.plist
-    entitlements:
-      path: KeyboardExtension/KeyboardExtension.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voxkey.voicetranslator.keyboard
         PRODUCT_NAME: KeyboardExtension
+        PRODUCT_MODULE_NAME: KeyboardExtension
+        INFOPLIST_FILE: KeyboardExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: KeyboardExtension/KeyboardExtension.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
