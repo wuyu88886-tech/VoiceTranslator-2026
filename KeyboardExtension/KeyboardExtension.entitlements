@@ -6,5 +6,7 @@
     <array>
         <string>group.com.voxkey.voicetranslator</string>
     </array>
+    <key>com.apple.keyboard.service</key>
+    <true/>
 </dict>
 </plist>
