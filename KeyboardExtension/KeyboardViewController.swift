@@ -1,5 +1,4 @@
 import UIKit
-import Shared
 
 class KeyboardViewController: UIInputViewController {
     private let recordButton = UIButton(type: .system)
